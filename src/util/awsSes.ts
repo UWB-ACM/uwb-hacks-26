@@ -36,18 +36,19 @@ type SendEmailParams = {
     body: EmailBody;
 };
 
-// Sends one email through AWS SES
+// Sends an email to 1 recipient using AWS SES
+// does not send emails to multiple recipients, to make make error-catching easier
 async function sendEmail({
     to,
     subject,
     body,
 }: SendEmailParams): Promise<void> {
-    const destinationEmail = TEST_MODE ? TEST_EMAIL : to;
+    const destinationEmail = TEST_MODE ? TEST_EMAIL : to; // send to test email in test mode
 
     const command = new SendEmailCommand({
         Source: EMAIL_SRC,
         Destination: {
-            ToAddresses: [destinationEmail],
+            ToAddresses: [destinationEmail], // SendEmailCommand takes an array of recipient addresses
         },
         Message: {
             Subject: {
@@ -60,17 +61,18 @@ async function sendEmail({
     await ses.send(command);
 }
 
-// Sends multiple emails with same subject/body
-export async function sendEmails(
-    emails: string[],
-    subject: string,
-    message: EmailBody,
-) {
+// loops through list of email reicpients to send each an identical email
+export async function sendEmailBatch(
+emails: string[], // recipient email addresses
+subject: string, // email subject
+message: EmailBody, // email body that will be sent to each email address
+): Promise<{successfulEmails: string[]; failedEmails: { email: string; error: unknown }[]}> {
     const successfulEmails: string[] = [];
     const failedEmails: { email: string; error: unknown }[] = [];
 
     const targets = TEST_MODE ? emails.slice(0, 1) : emails;
 
+    // it's important to send an email to each recipient individually to catch errors in individual send attempts
     for (const email of targets) {
         try {
             await sendEmail({
@@ -93,6 +95,28 @@ export async function sendEmails(
         }
 
         await delay(SEND_DELAY_MS);
+    }
+    return { successfulEmails, failedEmails };
+}
+
+// Sends multiple emails with same subject/body
+// Handles the logic for retrying failed emails
+export async function sendEmails(
+    emails: string[], // recipient email addresses
+    subject: string, // email subject
+    message: EmailBody, // email body that will be sent to each email address
+): Promise<{successfulEmails: string[]; failedEmails: { email: string; error: unknown }[]}> {
+    let {successfulEmails, failedEmails} = await sendEmailBatch(emails, subject, message); // attempt sending
+
+    while (failedEmails.length > 0) {   // if some emails failed, resend them
+        const pending = failedEmails.map((f) => f.email);
+        const retry = await sendEmailBatch(pending, subject, message); // resend failed emails
+        successfulEmails.push(...retry.successfulEmails);
+        failedEmails = retry.failedEmails;
+
+        if (retry.failedEmails.length === pending.length) { // no retried emails succeeded
+            break;
+        }
     }
 
     return { successfulEmails, failedEmails };
