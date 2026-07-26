@@ -1,7 +1,7 @@
 "use server";
 
 import { getAllProjects } from "../db/project";
-import { sendTableAssignmentEmails } from "../awsSes";
+import { sendTableAssignmentEmails } from "../ses";
 import { ensureAdminPermission } from "../staff";
 import { getSession } from "../session";
 

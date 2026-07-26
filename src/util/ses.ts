@@ -1,13 +1,19 @@
 import "server-only";
-import { SESClient, SendEmailCommand } from "@aws-sdk/client-ses";
+import { render } from "react-email";
+import { SESClient, SendEmailCommand, Body } from "@aws-sdk/client-ses";
 import { Project } from "./dataTypes";
 import { ProjectWithJudgeFeedback } from "./db/project";
+import { DevpostEmail, DEVPOST_EMAIL_SUBJECT, getDevpostEmailText } from "./emails/templates/devpost";
+import { ProjectFeedbackEmail, PROJECT_FEEDBACK_EMAIL_SUBJECT, getProjectFeedbackEmailText } from "./emails/templates/project-feedback";
+import { TableAssignmentsEmail, TABLE_ASSIGNMENTS_EMAIL_SUBJECT, getTableAssignmentsEmailText } from "./emails/templates/table-assignments";
 
-const FROM_EMAIL = "noreply@uwbhacks.com";
+const FROM_EMAIL = "noreply@uwbhacks.com"; // TODO: change to env variable
 const EMAIL_SRC = `UWB Hacks <${FROM_EMAIL}>`;
 
+// TODO: add logging for when emails are sent (shown in dashboard to cross-check when and if emails were sent successfully in or out testing mode)
+
 const TEST_MODE = false;
-const TEST_EMAIL = "uellenbe@uw.edu";
+const TEST_EMAIL = ""; // TODO: add test email
 const SEND_DELAY_MS = 100;
 
 const ses = new SESClient({
@@ -61,12 +67,15 @@ async function sendEmail({
     await ses.send(command);
 }
 
-// loops through list of email reicpients to send each an identical email
+// loops through list of email recipients to send each an identical email
 export async function sendEmailBatch(
 emails: string[], // recipient email addresses
 subject: string, // email subject
 message: EmailBody, // email body that will be sent to each email address
-): Promise<{successfulEmails: string[]; failedEmails: { email: string; error: unknown }[]}> {
+): Promise<{
+    successfulEmails: string[];
+    failedEmails: { email: string; error: unknown }[];
+}> {
     const successfulEmails: string[] = [];
     const failedEmails: { email: string; error: unknown }[] = [];
 
@@ -93,36 +102,54 @@ message: EmailBody, // email body that will be sent to each email address
             console.error("SES send failed:", email, error);
             failedEmails.push({ email, error });
         }
-
         await delay(SEND_DELAY_MS);
     }
     return { successfulEmails, failedEmails };
 }
 
-// Sends multiple emails with same subject/body
-// Handles the logic for retrying failed emails
+/**
+ * Sends multiple emails with same subject/body
+ * Handles the logic for retrying failed emails
+ * @param emails: string[],  recipient email addresses
+ * @param subject: string, email subject
+ * @param message: EmailBody, email body that will be sent to each email address
+ */
 export async function sendEmails(
     emails: string[], // recipient email addresses
     subject: string, // email subject
     message: EmailBody, // email body that will be sent to each email address
-): Promise<{successfulEmails: string[]; failedEmails: { email: string; error: unknown }[]}> {
-    let {successfulEmails, failedEmails} = await sendEmailBatch(emails, subject, message); // attempt sending
+): Promise<{
+    successfulEmails: string[];
+    failedEmails: { email: string; error: unknown }[];
+}> {
+    let { successfulEmails, failedEmails } = await sendEmailBatch(
+        emails,
+        subject,
+        message,
+    ); // attempt sending
 
-    while (failedEmails.length > 0) {   // if some emails failed, resend them
+    while (failedEmails.length > 0) {
+        // if some emails failed, resend them
         const pending = failedEmails.map((f) => f.email);
         const retry = await sendEmailBatch(pending, subject, message); // resend failed emails
         successfulEmails.push(...retry.successfulEmails);
         failedEmails = retry.failedEmails;
 
-        if (retry.failedEmails.length === pending.length) { // no retried emails succeeded
-            break;
+        if (retry.failedEmails.length === pending.length) {
+            // no retried emails succeeded
+            break; // TODO: add logic to handle failed emails (likely requires setting up AWS SES bounce/complaint forwarding)
         }
-    }
+    } 
 
     return { successfulEmails, failedEmails };
 }
 
-// Sends Devpost linking emails
+/**
+ * Sends Devpost linking emails
+ * @param targets: { devpost_email: string; code: string }[], list of devpost email addresses
+ *  and codes to send for email-devpost linking
+ * @returns list of successful and failed emails, to allow for error handling/resending failed emails
+ */
 export async function sendDevpostLinkingEmails(
     targets: { devpost_email: string; code: string }[],
 ) {
@@ -130,66 +157,32 @@ export async function sendDevpostLinkingEmails(
     const failedEmails: { email: string; error: unknown }[] = [];
 
     const baseUrl = "https://uwbhacks.com";
-    const recipients = TEST_MODE ? targets.slice(0, 1) : targets;
+    const recipients = TEST_MODE
+        ? [{ devpost_email: TEST_EMAIL, code: "123456" }]
+        : targets;
 
     for (const target of recipients) {
         const link = `${baseUrl}/link-devpost?code=${target.code}`;
 
-        const subject =
-            "Action Required: Link your Devpost Account | UWB Hacks";
-
-        const textBody = `
-Please link your Devpost account (${target.devpost_email}) here:
-
-${link}
-
-To ensure your team receives judging alerts, please link your accounts.
-        `.trim();
-
-        const htmlBody = `
-<!DOCTYPE html>
-<html>
-<body style="font-family: Arial, sans-serif; padding: 24px;">
-    <h1>UWB Hacks 2026</h1>
-
-    <p>
-        We noticed you registered on Devpost using:
-        <strong>${target.devpost_email}</strong>
-    </p>
-
-    <p>
-        Your Devpost account has not been linked to your UWB Hacks portal yet.
-    </p>
-
-    <p>
-        <a href="${link}">
-            Link Accounts Now
-        </a>
-    </p>
-
-    <p>
-        If the button doesn't work:
-        <br />
-        ${link}
-    </p>
-</body>
-</html>
-        `.trim();
-
+        if(!target.devpost_email || !target.code) {
+            console.error("Missing devpost email or code:", target.devpost_email, target.code);
+            continue;
+        }
+        
         try {
             await sendEmail({
                 to: target.devpost_email,
-                subject,
-                body: {
-                    Text: { Data: textBody },
-                    Html: { Data: htmlBody },
-                },
+                subject: DEVPOST_EMAIL_SUBJECT,
+                body: { // uses an inline template abstracted into a JSON file. Optimally, this should be done by creating a SES template in the AWS console
+                    Text: { Data: getDevpostEmailText({ link, devpostEmail: target.devpost_email }) },
+                    Html: { Data: await render(DevpostEmail({ link, devpostEmail: target.devpost_email })) },
+                } satisfies EmailBody,
             });
 
             if (TEST_MODE) {
                 failedEmails.push({
                     email: target.devpost_email,
-                    error: "TEST MODE: sent to test inbox instead",
+                    error: "TEST MODE: Messages sent to test inbox",
                 });
             } else {
                 successfulEmails.push(target.devpost_email);
@@ -209,76 +202,25 @@ To ensure your team receives judging alerts, please link your accounts.
     return { successfulEmails, failedEmails };
 }
 
+/**
+ * Sends table assignment emails to hackathon participants
+ * @param projects: Project[], list of projects to send table assignment emails to
+ * @returns list of successful and failed emails, to allow for error handling/resending failed emails
+ */
 export async function sendTableAssignmentEmails(projects: Project[]) {
     const successfulEmails: string[] = [];
     const failedEmails: { email: string; error: unknown }[] = [];
 
-    const subject = "[URGENT] UWB Hacks Presentation Location";
-
+    // only send 1 project's info in testing mode to avoid spamming test inbox
     const recipientProjects = TEST_MODE ? projects.slice(0, 1) : projects;
 
     for (const p of recipientProjects) {
         const destinationEmails = TEST_MODE ? [TEST_EMAIL] : p.userEmails;
-        const textBody = `${p.room} at table ${p.tableNum}`;
-        const htmlBody = `<!DOCTYPE html>
-<html>
-<body style="margin: 0; padding: 0; background-color: #f4f8fe; font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
 
-<table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f4f8fe; padding: 40px 20px;">
-    <tr>
-      <td align="center">
-
-        <!-- Card -->
-        <table width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff; border-radius:12px; overflow:hidden; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);">
-
-          <!-- Header -->
-          <tr>
-            <td align="center" style="background-color: #0a84dc; padding: 40px 20px; text-align: center;">
-              <h1 style="color: #ffffff; margin: 0; font-size: 28px; font-weight: 800; letter-spacing: 1px;">UWB HACKS 2026</h1>
-               <p style="color: #84c6ff; font-size: 16px; margin: 8px 0 0 0; font-weight: 500; text-transform: uppercase; letter-spacing: 2px;">The Future</p>
-            </td>
-          </tr>
-
-          <!-- Body -->
-          <tr>
-            <td style="padding:32px;">
-
-              <h2 style="margin:0 0 10px; font-size:18px; color:#111;">
-                Your <strong>Official</strong> Presentation Details are Ready
-              </h2>
-
-              <p style="font-size:16px; color:#444; line-height:1.6;">
-                Hello Hacker!
-              </p>
-
-              <!-- Main message box -->
-              <div style="margin:20px 0; padding:16px; background:#f0f7ff; border-left:4px solid #0a84dc;">
-                <p style="margin:0; font-size:16px; color:#1d4ed8; line-height:1.5;">
-                    Your project will present in the following location:
-                    <br>
-                    ${textBody}
-                </p>
-              </div>
-
-              <p style="font-size:16px; color:#555; line-height:1.6;">
-                Please arrive at your assigned table at least 10 minutes early.
-              </p>
-
-              <p style="font-size:16px; color:#555; line-height:1.6;">
-                If you have any issues finding your location, please a UWB Hacks staff member.
-              </p>
-            </td>
-          </tr>
-        </table>
-                 <!-- Outer Footer -->
-            <p style="color: #a0aec0; font-size: 12px; text-align: center; margin-top: 20px;">
-                &copy; 2026 UWB Hacks. All rights reserved.
-            </p>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
+        if(!p.room || !p.tableNum) { // don't send an email if the project has no room or table number
+            console.error("Missing room or table number:", p.room, p.tableNum);
+            continue;
+        }
 
         for (const email of destinationEmails) {
             const command = new SendEmailCommand({
@@ -288,14 +230,14 @@ export async function sendTableAssignmentEmails(projects: Project[]) {
                 },
                 Message: {
                     Subject: {
-                        Data: subject,
+                        Data: TABLE_ASSIGNMENTS_EMAIL_SUBJECT,
                     },
                     Body: {
                         Text: {
-                            Data: textBody,
+                            Data: getTableAssignmentsEmailText({ room: p.room, tableNum: p.tableNum.toString() }),
                         },
                         Html: {
-                            Data: htmlBody,
+                            Data: await render(TableAssignmentsEmail({ room: p.room, tableNum: p.tableNum.toString() })),
                         },
                     },
                 },
@@ -354,7 +296,7 @@ export async function sendProjectFeedbackEmails(
     const allSuccessfulEmails: string[] = [];
     const allFailedEmails: { email: string; error: unknown }[] = [];
 
-    const subject = "UWB Hacks Project Feedback";
+    const subject = PROJECT_FEEDBACK_EMAIL_SUBJECT;
 
     const recipientProjects = TEST_MODE
         ? projectsWithFeedback.slice(0, 3)
@@ -433,24 +375,6 @@ export async function sendProjectFeedbackEmails(
                 ? `\n\nYour project was reviewed by:\n${judgeNames.map((n) => `- ${n}`).join("\n")}`
                 : "";
 
-            const textBody = `Here is your project feedback:
-
-${textScores}${textFeedback}${textJudges}
-
----
-
-Nominate UWB Hacks and ACM for Club Awards 🏅
-
-Club awards close tonight! They only take a minute to fill out, and it really means a lot to us to receive your nominations 💜
-
-ACM and UWB Hacks are running for the following categories:
-- Academic Club of the Year: Association for Computing Machinery
-- Best Event Collaboration: UWB Hacks (ACM, ACM-W, BCA, Trickfire Robotics, Inclusive AI, GrayHats)
-- Standout Event of the Year: UWB Hacks
-- Legacy Award: Association for Computing Machinery
-
-Click here to submit your nomination: https://tinyurl.com/4e6untvf. Thank you so much for taking the time to support us, and we hope you had an amazing time attending our events this year!`;
-
             const scoresHtml = questionScores.length
                 ? `
               <h3 style="margin:24px 0 8px; font-size:16px; color:#111;">
@@ -502,78 +426,13 @@ Click here to submit your nomination: https://tinyurl.com/4e6untvf. Thank you so
                 ${judgeNames.map((n) => `<li>${n}</li>`).join("")}
               </ul>`
                 : "";
-
-            const htmlBody = `<!DOCTYPE html>
-<html>
-<body style="margin: 0; padding: 0; background-color: #f4f8fe; font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
-
-<table width="100%" cellpadding="0" cellspacing="0" style="background-color: #f4f8fe; padding: 40px 20px;">
-    <tr>
-      <td align="center">
-
-        <!-- Card -->
-        <table width="100%" cellpadding="0" cellspacing="0" style="background:#ffffff; border-radius:12px; overflow:hidden; box-shadow: 0 4px 6px rgba(0, 0, 0, 0.05);">
-
-          <!-- Header -->
-          <tr>
-            <td align="center" style="background-color: #0a84dc; padding: 40px 20px; text-align: center;">
-              <h1 style="color: #ffffff; margin: 0; font-size: 28px; font-weight: 800; letter-spacing: 1px;">UWB HACKS 2026</h1>
-               <p style="color: #84c6ff; font-size: 16px; margin: 8px 0 0 0; font-weight: 500; text-transform: uppercase; letter-spacing: 2px;">The Future</p>
-            </td>
-          </tr>
-
-          <!-- Body -->
-          <tr>
-            <td style="padding:32px;">
-              <p style="font-size:16px; color:#444; line-height:1.6;">
-                Hello Hacker!
-                <br><br>
-                Below are your scores and feedback from the judges who reviewed your UWB Hacks submission.
-              </p>
-
-              ${scoresHtml}
-
-              ${feedbackHtml}
-
-              ${judgesHtml}
-
-              <hr style="border:none; border-top:1px solid #e2e8f0; margin:28px 0;" />
-
-              <!-- Club Awards nomination -->
-              <h3 style="margin:0 0 8px; font-size:16px; color:#111;">
-                <strong>Nominate UWB Hacks and ACM for Club Awards</strong> 🏅
-              </h3>
-              <p style="font-size:15px; color:#555; line-height:1.6; margin:0 0 12px;">
-                Club awards <strong>close tonight</strong>! They only take a minute to fill out, and it really means a lot to us to receive your nominations 💜
-              </p>
-              <p style="font-size:15px; color:#555; line-height:1.6; margin:0 0 6px;">
-                ACM and UWB Hacks are running for the following categories:
-              </p>
-              <ul style="margin:0 0 12px; padding-left:20px; font-size:15px; color:#555; line-height:1.7;">
-                <li><strong>Academic Club of the Year</strong>: <code style="background:#f1f5f9; padding:1px 6px; border-radius:4px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;">Association for Computing Machinery</code></li>
-                <li><strong>Best Event Collaboration</strong>: <code style="background:#f1f5f9; padding:1px 6px; border-radius:4px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;">UWB Hacks (ACM, ACM-W, BCA, Trickfire Robotics, Inclusive AI, GrayHats)</code></li>
-                <li><strong>Standout Event of the Year</strong>: <code style="background:#f1f5f9; padding:1px 6px; border-radius:4px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;">UWB Hacks</code></li>
-                <li><strong>Legacy Award</strong>: <code style="background:#f1f5f9; padding:1px 6px; border-radius:4px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;">Association for Computing Machinery</code></li>
-              </ul>
-              <p style="font-size:15px; color:#555; line-height:1.6; margin:0;">
-                Click here to submit your nomination: <a href="https://tinyurl.com/4e6untvf" style="color:#0a84dc;">https://tinyurl.com/4e6untvf</a>. Thank you so much for taking the time to support us, and we hope you had an amazing time attending our events this year!
-              </p>
-            </td>
-          </tr>
-        </table>
-                 <!-- Outer Footer -->
-            <p style="color: #a0aec0; font-size: 12px; text-align: center; margin-top: 20px;">
-                &copy; 2026 UWB Hacks. All rights reserved.
-            </p>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
+            
+            const textBody = getProjectFeedbackEmailText({ scores: questionScores, feedbackItems, judgeNames })
+            const htmlBody = ProjectFeedbackEmail({ scores: questionScores, feedbackItems, judgeNames })
 
             const emailBody: EmailBody = {
                 Text: { Data: textBody },
-                Html: { Data: htmlBody },
+                Html: { Data: await render(ProjectFeedbackEmail({ scores: questionScores, feedbackItems, judgeNames })) },
             };
             const { successfulEmails, failedEmails } = await sendEmails(
                 destinationEmails,
