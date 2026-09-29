@@ -1,19 +1,19 @@
 import "server-only";
 import { render } from "react-email";
-import { SESClient, SendEmailCommand, Body } from "@aws-sdk/client-ses";
+import { SESClient, SendEmailCommand } from "@aws-sdk/client-ses";
 import { Project } from "./dataTypes";
 import { ProjectWithJudgeFeedback } from "./db/project";
 import { DevpostEmail, DEVPOST_EMAIL_SUBJECT, getDevpostEmailText } from "./emails/templates/devpost";
 import { ProjectFeedbackEmail, PROJECT_FEEDBACK_EMAIL_SUBJECT, getProjectFeedbackEmailText } from "./emails/templates/project-feedback";
 import { TableAssignmentsEmail, TABLE_ASSIGNMENTS_EMAIL_SUBJECT, getTableAssignmentsEmailText } from "./emails/templates/table-assignments";
 
-const FROM_EMAIL = "noreply@uwbhacks.com"; // TODO: change to env variable
+const FROM_EMAIL = process.env.SES_FROM_EMAIL as string;
 const EMAIL_SRC = `UWB Hacks <${FROM_EMAIL}>`;
 
 // TODO: add logging for when emails are sent (shown in dashboard to cross-check when and if emails were sent successfully in or out testing mode)
 
 const TEST_MODE = false;
-const TEST_EMAIL = ""; // TODO: add test email
+const TEST_EMAIL = "acmuwbothell@gmail.com"; // TODO: change to real test email during development
 const SEND_DELAY_MS = 100;
 
 const ses = new SESClient({
@@ -67,81 +67,75 @@ async function sendEmail({
     await ses.send(command);
 }
 
-// loops through list of email recipients to send each an identical email
-export async function sendEmailBatch(
-emails: string[], // recipient email addresses
-subject: string, // email subject
-message: EmailBody, // email body that will be sent to each email address
-): Promise<{
+// Sends a batch of individual email jobs, each with its own recipient, subject, and body.
+async function sendEmailJobBatch(jobs: SendEmailParams[]): Promise<{
     successfulEmails: string[];
-    failedEmails: { email: string; error: unknown }[];
+    redirectedEmails: string[];
+    failedJobs: { job: SendEmailParams; error: unknown }[];
 }> {
     const successfulEmails: string[] = [];
-    const failedEmails: { email: string; error: unknown }[] = [];
-
-    const targets = TEST_MODE ? emails.slice(0, 1) : emails;
+    const redirectedEmails: string[] = [];
+    const failedJobs: { job: SendEmailParams; error: unknown }[] = [];
 
     // it's important to send an email to each recipient individually to catch errors in individual send attempts
-    for (const email of targets) {
+    for (const job of jobs) {
         try {
-            await sendEmail({
-                to: email,
-                subject,
-                body: message,
-            });
+            await sendEmail(job);
 
             if (TEST_MODE) {
-                failedEmails.push({
-                    email,
-                    error: "TEST MODE: sent to test inbox instead",
-                });
+                redirectedEmails.push(job.to);
             } else {
-                successfulEmails.push(email);
+                successfulEmails.push(job.to);
             }
         } catch (error) {
-            console.error("SES send failed:", email, error);
-            failedEmails.push({ email, error });
+            console.error("SES send failed:", job.to, error);
+            failedJobs.push({ job, error });
         }
         await delay(SEND_DELAY_MS);
     }
-    return { successfulEmails, failedEmails };
+    return { successfulEmails, redirectedEmails, failedJobs };
 }
 
 /**
- * Sends multiple emails with same subject/body
- * Handles the logic for retrying failed emails
- * @param emails: string[],  recipient email addresses
- * @param subject: string, email subject
- * @param message: EmailBody, email body that will be sent to each email address
+ * Sends a list of individual email jobs (each with its own recipient, subject, and body).
+ * Handles the logic for retrying jobs that fail with a real SES error.
+ * TEST_MODE redirects are reported separately in `redirectedEmails` and are never retried.
+ * @param jobs: SendEmailParams[], the individual emails to send
  */
-export async function sendEmails(
-    emails: string[], // recipient email addresses
-    subject: string, // email subject
-    message: EmailBody, // email body that will be sent to each email address
-): Promise<{
+export async function sendEmailJobs(jobs: SendEmailParams[]): Promise<{
     successfulEmails: string[];
+    redirectedEmails: string[];
     failedEmails: { email: string; error: unknown }[];
 }> {
-    let { successfulEmails, failedEmails } = await sendEmailBatch(
-        emails,
-        subject,
-        message,
-    ); // attempt sending
+    const maxRetryAttempts = 5;
+    let retryAttempts = 0;
 
-    while (failedEmails.length > 0) {
+    const successfulEmails: string[] = [];
+    const redirectedEmails: string[] = [];
+
+    const initial = await sendEmailJobBatch(jobs); // attempt sending
+    successfulEmails.push(...initial.successfulEmails);
+    redirectedEmails.push(...initial.redirectedEmails);
+    let failedJobs = initial.failedJobs;
+
+    while (failedJobs.length > 0) {
         // if some emails failed, resend them
-        const pending = failedEmails.map((f) => f.email);
-        const retry = await sendEmailBatch(pending, subject, message); // resend failed emails
+        const pending = failedJobs.map((f) => f.job);
+        const retry = await sendEmailJobBatch(pending); // resend failed emails
         successfulEmails.push(...retry.successfulEmails);
-        failedEmails = retry.failedEmails;
+        redirectedEmails.push(...retry.redirectedEmails);
+        failedJobs = retry.failedJobs;
 
-        if (retry.failedEmails.length === pending.length) {
+        retryAttempts++;
+        if (retryAttempts === maxRetryAttempts || failedJobs.length === pending.length) {
             // no retried emails succeeded
             break; // TODO: add logic to handle failed emails (likely requires setting up AWS SES bounce/complaint forwarding)
         }
-    } 
+    }
 
-    return { successfulEmails, failedEmails };
+    const failedEmails = failedJobs.map((f) => ({ email: f.job.to, error: f.error }));
+
+    return { successfulEmails, redirectedEmails, failedEmails };
 }
 
 /**
@@ -153,53 +147,31 @@ export async function sendEmails(
 export async function sendDevpostLinkingEmails(
     targets: { devpost_email: string; code: string }[],
 ) {
-    const successfulEmails: string[] = [];
-    const failedEmails: { email: string; error: unknown }[] = [];
-
     const baseUrl = "https://uwbhacks.com";
     const recipients = TEST_MODE
         ? [{ devpost_email: TEST_EMAIL, code: "123456" }]
         : targets;
 
+    const jobs: SendEmailParams[] = [];
     for (const target of recipients) {
-        const link = `${baseUrl}/link-devpost?code=${target.code}`;
-
-        if(!target.devpost_email || !target.code) {
+        if (!target.devpost_email || !target.code) {
             console.error("Missing devpost email or code:", target.devpost_email, target.code);
             continue;
         }
-        
-        try {
-            await sendEmail({
-                to: target.devpost_email,
-                subject: DEVPOST_EMAIL_SUBJECT,
-                body: { // uses an inline template abstracted into a JSON file. Optimally, this should be done by creating a SES template in the AWS console
-                    Text: { Data: getDevpostEmailText({ link, devpostEmail: target.devpost_email }) },
-                    Html: { Data: await render(DevpostEmail({ link, devpostEmail: target.devpost_email })) },
-                } satisfies EmailBody,
-            });
 
-            if (TEST_MODE) {
-                failedEmails.push({
-                    email: target.devpost_email,
-                    error: "TEST MODE: Messages sent to test inbox",
-                });
-            } else {
-                successfulEmails.push(target.devpost_email);
-            }
-        } catch (error) {
-            console.error("SES send failed:", target.devpost_email, error);
+        const link = `${baseUrl}/link-devpost?code=${target.code}`;
 
-            failedEmails.push({
-                email: target.devpost_email,
-                error,
-            });
-        }
-
-        await delay(SEND_DELAY_MS);
+        jobs.push({
+            to: target.devpost_email,
+            subject: DEVPOST_EMAIL_SUBJECT,
+            body: {
+                Text: { Data: getDevpostEmailText({ link, devpostEmail: target.devpost_email }) },
+                Html: { Data: await render(DevpostEmail({ link, devpostEmail: target.devpost_email })) },
+            } satisfies EmailBody,
+        });
     }
 
-    return { successfulEmails, failedEmails };
+    return sendEmailJobs(jobs);
 }
 
 /**
@@ -208,62 +180,30 @@ export async function sendDevpostLinkingEmails(
  * @returns list of successful and failed emails, to allow for error handling/resending failed emails
  */
 export async function sendTableAssignmentEmails(projects: Project[]) {
-    const successfulEmails: string[] = [];
-    const failedEmails: { email: string; error: unknown }[] = [];
-
     // only send 1 project's info in testing mode to avoid spamming test inbox
     const recipientProjects = TEST_MODE ? projects.slice(0, 1) : projects;
 
+    const jobs: SendEmailParams[] = [];
     for (const p of recipientProjects) {
-        const destinationEmails = TEST_MODE ? [TEST_EMAIL] : p.userEmails;
-
         if(!p.room || !p.tableNum) { // don't send an email if the project has no room or table number
             console.error("Missing room or table number:", p.room, p.tableNum);
             continue;
         }
 
+        const destinationEmails = TEST_MODE ? [TEST_EMAIL] : p.userEmails;
+
+        // render once per project - every recipient on the same project gets an identical body
+        const body: EmailBody = {
+            Text: { Data: getTableAssignmentsEmailText({ room: p.room, tableNum: p.tableNum.toString() }) },
+            Html: { Data: await render(TableAssignmentsEmail({ room: p.room, tableNum: p.tableNum.toString() })) },
+        };
+
         for (const email of destinationEmails) {
-            const command = new SendEmailCommand({
-                Source: EMAIL_SRC,
-                Destination: {
-                    ToAddresses: [email],
-                },
-                Message: {
-                    Subject: {
-                        Data: TABLE_ASSIGNMENTS_EMAIL_SUBJECT,
-                    },
-                    Body: {
-                        Text: {
-                            Data: getTableAssignmentsEmailText({ room: p.room, tableNum: p.tableNum.toString() }),
-                        },
-                        Html: {
-                            Data: await render(TableAssignmentsEmail({ room: p.room, tableNum: p.tableNum.toString() })),
-                        },
-                    },
-                },
-            });
-
-            try {
-                await ses.send(command);
-
-                if (TEST_MODE) {
-                    failedEmails.push({
-                        email,
-                        error: "TEST_MODE: sent to test email instead",
-                    });
-                } else {
-                    successfulEmails.push(email);
-                }
-            } catch (error) {
-                console.error("SES send failed:", email, error);
-                failedEmails.push({ email, error });
-            }
-
-            await delay(100);
+            jobs.push({ to: email, subject: TABLE_ASSIGNMENTS_EMAIL_SUBJECT, body });
         }
     }
 
-    return { successfulEmails, failedEmails };
+    return sendEmailJobs(jobs);
 }
 
 /**
@@ -293,14 +233,14 @@ function shuffle<T>(items: T[]): T[] {
 export async function sendProjectFeedbackEmails(
     projectsWithFeedback: ProjectWithJudgeFeedback[],
 ) {
-    const allSuccessfulEmails: string[] = [];
-    const allFailedEmails: { email: string; error: unknown }[] = [];
-
     const subject = PROJECT_FEEDBACK_EMAIL_SUBJECT;
 
     const recipientProjects = TEST_MODE
         ? projectsWithFeedback.slice(0, 3)
         : projectsWithFeedback;
+
+    const jobs: SendEmailParams[] = [];
+    const buildFailures: { email: string; error: unknown }[] = [];
 
     for (const p of recipientProjects) {
         const destinationEmails = TEST_MODE ? [TEST_EMAIL] : p.userEmails;
@@ -359,91 +299,16 @@ export async function sendProjectFeedbackEmails(
                 continue;
             }
 
-            const textScores = questionScores.length
-                ? `Scores (averaged across your judges):\n${questionScores
-                      .map(
-                          (s) =>
-                              `- ${s.questionText}: ${s.averageScore.toFixed(2)}`,
-                      )
-                      .join("\n")}\n\n`
-                : "";
-
-            const textFeedback = feedbackItems.length
-                ? `Feedback:\n${feedbackItems.map((f, i) => `${i + 1}. ${f}`).join("\n\n")}`
-                : "";
-            const textJudges = judgeNames.length
-                ? `\n\nYour project was reviewed by:\n${judgeNames.map((n) => `- ${n}`).join("\n")}`
-                : "";
-
-            const scoresHtml = questionScores.length
-                ? `
-              <h3 style="margin:24px 0 8px; font-size:16px; color:#111;">
-                Scores
-              </h3>
-              <p style="margin:0 0 8px; font-size:13px; color:#777;">
-                Averaged across your judges.
-              </p>
-              <table cellpadding="0" cellspacing="0" style="width:100%; border-collapse:collapse;">
-                ${questionScores
-                    .map(
-                        (s) => `
-                <tr>
-                  <td style="padding:6px 8px 6px 0; font-size:15px; color:#444; line-height:1.5;">${s.questionText}</td>
-                  <td style="padding:6px 0; font-size:15px; color:#1d4ed8; line-height:1.5; text-align:right; white-space:nowrap;"><strong>${s.averageScore.toFixed(2)}</strong></td>
-                </tr>`,
-                    )
-                    .join("")}
-              </table>`
-                : "";
-
-            const feedbackHtml = feedbackItems.length
-                ? `
-              <h3 style="margin:24px 0 8px; font-size:16px; color:#111;">
-                Feedback
-              </h3>
-              <!-- Main message box -->
-              <div style="margin:8px 0 0; padding:16px; background:#f0f7ff; border-left:4px solid #0a84dc;">
-                ${feedbackItems
-                    .map(
-                        (f) => `
-                    <p style="margin:0 0 12px; font-size:16px; color:#1d4ed8; line-height:1.5;">
-                        ${f}
-                    </p>`,
-                    )
-                    .join("")}
-              </div>`
-                : "";
-
-            const judgesHtml = judgeNames.length
-                ? `
-              <h3 style="margin:24px 0 8px; font-size:16px; color:#111;">
-                Your project was reviewed by
-              </h3>
-              <p style="margin:0 0 4px; font-size:13px; color:#777;">
-                Comments above are anonymized and shown in random order. Feel free to reach out to network or ask follow-up questions.
-              </p>
-              <ul style="margin:8px 0 0; padding-left:20px; font-size:15px; color:#444; line-height:1.7;">
-                ${judgeNames.map((n) => `<li>${n}</li>`).join("")}
-              </ul>`
-                : "";
-            
-            const textBody = getProjectFeedbackEmailText({ scores: questionScores, feedbackItems, judgeNames })
-            const htmlBody = ProjectFeedbackEmail({ scores: questionScores, feedbackItems, judgeNames })
-
-            const emailBody: EmailBody = {
-                Text: { Data: textBody },
+            const body: EmailBody = {
+                Text: { Data: getProjectFeedbackEmailText({ scores: questionScores, feedbackItems, judgeNames }) },
                 Html: { Data: await render(ProjectFeedbackEmail({ scores: questionScores, feedbackItems, judgeNames })) },
             };
-            const { successfulEmails, failedEmails } = await sendEmails(
-                destinationEmails,
-                subject,
-                emailBody,
-            );
 
-            allSuccessfulEmails.push(...successfulEmails);
-            allFailedEmails.push(...failedEmails);
+            for (const email of destinationEmails) {
+                jobs.push({ to: email, subject, body });
+            }
         } catch (e) {
-            allFailedEmails.push(
+            buildFailures.push(
                 ...destinationEmails.map((email) => ({
                     email,
                     error: "Unknown (see logs)",
@@ -453,5 +318,12 @@ export async function sendProjectFeedbackEmails(
             console.error(e);
         }
     }
-    return { allSuccessfulEmails, allFailedEmails };
+
+    const { successfulEmails, redirectedEmails, failedEmails } = await sendEmailJobs(jobs);
+
+    return {
+        allSuccessfulEmails: successfulEmails,
+        allRedirectedEmails: redirectedEmails,
+        allFailedEmails: [...buildFailures, ...failedEmails],
+    };
 }
