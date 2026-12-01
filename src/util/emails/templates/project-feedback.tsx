@@ -1,12 +1,4 @@
-import {
-    Column,
-    Heading,
-    Hr,
-    Link,
-    Row,
-    Section,
-    Text,
-} from "react-email";
+import { Column, Heading, Hr, Link, Row, Section, Text } from "react-email";
 import { UwbhEmailLayout } from "./uwbh-email-layout";
 
 export type QuestionScore = {
@@ -172,10 +164,7 @@ export function getProjectFeedbackEmailText({
 }: ProjectFeedbackEmailProps): string {
     const textScores = scores.length
         ? `Scores (averaged across your judges):\n${scores
-              .map(
-                  (s) =>
-                      `- ${s.questionText}: ${s.averageScore.toFixed(2)}`,
-              )
+              .map((s) => `- ${s.questionText}: ${s.averageScore.toFixed(2)}`)
               .join("\n")}\n\n`
         : "";
 
@@ -208,8 +197,7 @@ Click here to submit your nomination: ${NOMINATION_URL}. Thank you so much for t
 
 export default ProjectFeedbackEmail;
 
-const fontFamily =
-    "'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+const fontFamily = "'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 
 const paragraph = {
     fontSize: "16px",
@@ -314,8 +302,7 @@ const codeChip = {
     backgroundColor: "#f1f5f9",
     padding: "1px 6px",
     borderRadius: "4px",
-    fontFamily:
-        "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+    fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
 };
 
 const linkStyle = {

@@ -57,8 +57,7 @@ export function getDevpostEmailText({
 
 export default DevpostEmail;
 
-const fontFamily =
-    "'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+const fontFamily = "'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 
 const title = {
     margin: "0 0 10px",

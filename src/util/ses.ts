@@ -3,9 +3,21 @@ import { render } from "react-email";
 import { SESClient, SendEmailCommand } from "@aws-sdk/client-ses";
 import { Project } from "./dataTypes";
 import { ProjectWithJudgeFeedback } from "./db/project";
-import { DevpostEmail, DEVPOST_EMAIL_SUBJECT, getDevpostEmailText } from "./emails/templates/devpost";
-import { ProjectFeedbackEmail, PROJECT_FEEDBACK_EMAIL_SUBJECT, getProjectFeedbackEmailText } from "./emails/templates/project-feedback";
-import { TableAssignmentsEmail, TABLE_ASSIGNMENTS_EMAIL_SUBJECT, getTableAssignmentsEmailText } from "./emails/templates/table-assignments";
+import {
+    DevpostEmail,
+    DEVPOST_EMAIL_SUBJECT,
+    getDevpostEmailText,
+} from "./emails/templates/devpost";
+import {
+    ProjectFeedbackEmail,
+    PROJECT_FEEDBACK_EMAIL_SUBJECT,
+    getProjectFeedbackEmailText,
+} from "./emails/templates/project-feedback";
+import {
+    TableAssignmentsEmail,
+    TABLE_ASSIGNMENTS_EMAIL_SUBJECT,
+    getTableAssignmentsEmailText,
+} from "./emails/templates/table-assignments";
 
 const FROM_EMAIL = process.env.SES_FROM_EMAIL as string;
 const EMAIL_SRC = `UWB Hacks <${FROM_EMAIL}>`;
@@ -127,13 +139,19 @@ export async function sendEmailJobs(jobs: SendEmailParams[]): Promise<{
         failedJobs = retry.failedJobs;
 
         retryAttempts++;
-        if (retryAttempts === maxRetryAttempts || failedJobs.length === pending.length) {
+        if (
+            retryAttempts === maxRetryAttempts ||
+            failedJobs.length === pending.length
+        ) {
             // no retried emails succeeded
             break; // TODO: add logic to handle failed emails (likely requires setting up AWS SES bounce/complaint forwarding)
         }
     }
 
-    const failedEmails = failedJobs.map((f) => ({ email: f.job.to, error: f.error }));
+    const failedEmails = failedJobs.map((f) => ({
+        email: f.job.to,
+        error: f.error,
+    }));
 
     return { successfulEmails, redirectedEmails, failedEmails };
 }
@@ -155,7 +173,11 @@ export async function sendDevpostLinkingEmails(
     const jobs: SendEmailParams[] = [];
     for (const target of recipients) {
         if (!target.devpost_email || !target.code) {
-            console.error("Missing devpost email or code:", target.devpost_email, target.code);
+            console.error(
+                "Missing devpost email or code:",
+                target.devpost_email,
+                target.code,
+            );
             continue;
         }
 
@@ -165,8 +187,20 @@ export async function sendDevpostLinkingEmails(
             to: target.devpost_email,
             subject: DEVPOST_EMAIL_SUBJECT,
             body: {
-                Text: { Data: getDevpostEmailText({ link, devpostEmail: target.devpost_email }) },
-                Html: { Data: await render(DevpostEmail({ link, devpostEmail: target.devpost_email })) },
+                Text: {
+                    Data: getDevpostEmailText({
+                        link,
+                        devpostEmail: target.devpost_email,
+                    }),
+                },
+                Html: {
+                    Data: await render(
+                        DevpostEmail({
+                            link,
+                            devpostEmail: target.devpost_email,
+                        }),
+                    ),
+                },
             } satisfies EmailBody,
         });
     }
@@ -185,7 +219,8 @@ export async function sendTableAssignmentEmails(projects: Project[]) {
 
     const jobs: SendEmailParams[] = [];
     for (const p of recipientProjects) {
-        if(!p.room || !p.tableNum) { // don't send an email if the project has no room or table number
+        if (!p.room || !p.tableNum) {
+            // don't send an email if the project has no room or table number
             console.error("Missing room or table number:", p.room, p.tableNum);
             continue;
         }
@@ -194,12 +229,28 @@ export async function sendTableAssignmentEmails(projects: Project[]) {
 
         // render once per project - every recipient on the same project gets an identical body
         const body: EmailBody = {
-            Text: { Data: getTableAssignmentsEmailText({ room: p.room, tableNum: p.tableNum.toString() }) },
-            Html: { Data: await render(TableAssignmentsEmail({ room: p.room, tableNum: p.tableNum.toString() })) },
+            Text: {
+                Data: getTableAssignmentsEmailText({
+                    room: p.room,
+                    tableNum: p.tableNum.toString(),
+                }),
+            },
+            Html: {
+                Data: await render(
+                    TableAssignmentsEmail({
+                        room: p.room,
+                        tableNum: p.tableNum.toString(),
+                    }),
+                ),
+            },
         };
 
         for (const email of destinationEmails) {
-            jobs.push({ to: email, subject: TABLE_ASSIGNMENTS_EMAIL_SUBJECT, body });
+            jobs.push({
+                to: email,
+                subject: TABLE_ASSIGNMENTS_EMAIL_SUBJECT,
+                body,
+            });
         }
     }
 
@@ -300,8 +351,22 @@ export async function sendProjectFeedbackEmails(
             }
 
             const body: EmailBody = {
-                Text: { Data: getProjectFeedbackEmailText({ scores: questionScores, feedbackItems, judgeNames }) },
-                Html: { Data: await render(ProjectFeedbackEmail({ scores: questionScores, feedbackItems, judgeNames })) },
+                Text: {
+                    Data: getProjectFeedbackEmailText({
+                        scores: questionScores,
+                        feedbackItems,
+                        judgeNames,
+                    }),
+                },
+                Html: {
+                    Data: await render(
+                        ProjectFeedbackEmail({
+                            scores: questionScores,
+                            feedbackItems,
+                            judgeNames,
+                        }),
+                    ),
+                },
             };
 
             for (const email of destinationEmails) {
@@ -319,7 +384,8 @@ export async function sendProjectFeedbackEmails(
         }
     }
 
-    const { successfulEmails, redirectedEmails, failedEmails } = await sendEmailJobs(jobs);
+    const { successfulEmails, redirectedEmails, failedEmails } =
+        await sendEmailJobs(jobs);
 
     return {
         allSuccessfulEmails: successfulEmails,

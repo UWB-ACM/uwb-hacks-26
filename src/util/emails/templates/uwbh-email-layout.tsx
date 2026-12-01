@@ -15,8 +15,7 @@ type UwbhEmailLayoutProps = {
     children: ReactNode;
 };
 
-const fontFamily =
-    "'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
+const fontFamily = "'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 
 // email layout used for all emails
 // @param preview: the text that appears in the React Email preview
@@ -38,7 +37,8 @@ export function UwbhEmailLayout({ preview, children }: UwbhEmailLayoutProps) {
                         <Section style={content}>{children}</Section>
                     </Container>
                     <Text style={footer}>
-                        &copy; {new Date().getFullYear()} UWB Hacks. All rights reserved.
+                        &copy; {new Date().getFullYear()} UWB Hacks. All rights
+                        reserved.
                     </Text>
                 </Container>
             </Body>
