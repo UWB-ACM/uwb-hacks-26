@@ -14,7 +14,7 @@ import {
     upsertDevpostUser,
     upsertProject,
 } from "@/src/util/db/devpost";
-import { sendDevpostLinkingEmails } from "../awsSes";
+import { sendDevpostLinkingEmails } from "../ses";
 import { revalidatePath } from "next/cache";
 import { ensureAdminPermission } from "../staff";
 
@@ -362,7 +362,11 @@ export async function actionSyncDevpostEmails(): Promise<{
         if (failedEmails.length > 0) {
             return {
                 sent: successfulEmails.length,
-                error: `Sent ${successfulEmails.length}, but failed to send ${failedEmails.length} emails. Failed emails: ${failedEmails.map((failed) => failed.email).join(", ")}`,
+                error: [
+                    `Sent ${successfulEmails.length}. Failed to send ${failedEmails.length} emails.`,
+                    `Failed emails: ${failedEmails.map((failed) => failed.email).join(", ")}`,
+                    `Error messages: [${failedEmails.map((failed) => failed.error).join(", ")}]`,
+                ].join("\n"),
             };
         }
 

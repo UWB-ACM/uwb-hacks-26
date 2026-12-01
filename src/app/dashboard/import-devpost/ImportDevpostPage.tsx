@@ -62,7 +62,7 @@ export default function ImportDevpostPage() {
                     </button>
                     {syncResult && (
                         <p
-                            className={`text-center font-bold ${syncResult.startsWith("Error") ? "text-red-600" : "text-green-700"}`}
+                            className={`whitespace-pre-wrap text-center font-bold ${syncResult.startsWith("Error") ? "text-red-600" : "text-green-700"}`}
                         >
                             {syncResult}
                         </p>

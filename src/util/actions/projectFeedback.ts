@@ -1,5 +1,5 @@
 "use server";
-import { sendProjectFeedbackEmails } from "../awsSes";
+import { sendProjectFeedbackEmails } from "../ses";
 import { ensureAdminPermission } from "../staff";
 import { getSession } from "../session";
 import { getAllProjectFeedback } from "../db/project";

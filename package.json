@@ -8,7 +8,8 @@
         "start": "next start",
         "lint": "eslint --fix .",
         "format": "prettier --write src/",
-        "lint-check": "prettier --check src/ && eslint ."
+        "lint-check": "prettier --check src/ && eslint .",
+        "email": "email dev --dir src/util/emails/templates"
     },
     "dependencies": {
         "@aws-sdk/client-s3": "^3.975.0",
@@ -34,6 +35,7 @@
         "prisma": "^6.19.0",
         "react": "19.2.1",
         "react-dom": "19.2.1",
+        "react-email": "^6.9.1",
         "react-hook-form": "^7.71.0",
         "react-icons": "^5.5.0",
         "react-qr-barcode-scanner": "^2.1.18",
@@ -46,6 +48,7 @@
     },
     "devDependencies": {
         "@eslint/eslintrc": "^3.3.1",
+        "@react-email/ui": "^6.9.1",
         "@tailwindcss/postcss": "4.1.17",
         "@types/node": "^24.10.1",
         "@types/papaparse": "^5.5.2",
